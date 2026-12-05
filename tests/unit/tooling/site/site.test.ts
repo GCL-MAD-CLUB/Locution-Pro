@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
-import { buildSite, normalizeSiteUrl } from "../../../../scripts/build-site.ts";
+import { buildSite, faqEntries, normalizeSiteUrl } from "../../../../scripts/build-site.ts";
 import { checkSite } from "../../../../scripts/check-site.ts";
 
 async function fixture(t: TestContext): Promise<string> {
@@ -53,6 +53,35 @@ test("site package excludes maintenance files and preserves the desktop build", 
     await readFile(path.join(output, "sitemap.xml"), "utf8"),
     /<loc>https:\/\/locution\.dpdns\.org\/<\/loc>/u,
   );
+  assert.match(html, /name="twitter:image" content="https:\/\/locution\.dpdns\.org\/assets\//u);
+});
+
+test("published home page carries structured data that mirrors the visible FAQ", async (t) => {
+  const root = await fixture(t);
+  const source = await readFile(path.join(root, "site", "index.html"), "utf8");
+  const output = await buildSite({ root, siteUrl: "https://locution.dpdns.org" });
+  const html = await readFile(path.join(output, "index.html"), "utf8");
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gu)];
+  assert.equal(blocks.length, 1);
+  const data = JSON.parse(blocks[0][1]) as { "@graph": Record<string, unknown>[] };
+  const byType = new Map(data["@graph"].map((node) => [node["@type"], node]));
+  for (const type of ["WebSite", "Organization", "WebPage", "SoftwareApplication", "FAQPage"]) {
+    assert(byType.has(type), `missing ${type}`);
+  }
+  assert.equal(byType.get("WebSite")?.url, "https://locution.dpdns.org/");
+  const app = byType.get("SoftwareApplication") as { offers: { price: string } };
+  assert.equal(app.offers.price, "0");
+  const faq = faqEntries(source);
+  assert.equal(faq.length, 3);
+  const questions = (byType.get("FAQPage")?.mainEntity as { name: string }[]).map((q) => q.name);
+  assert.deepEqual(
+    questions,
+    faq.map((entry) => entry.question),
+  );
+  for (const { question, answer } of faq) {
+    assert(source.includes(question));
+    assert.doesNotMatch(answer, /\s{2}|</u);
+  }
 });
 
 test("rebuilding without an origin removes old canonical URLs and sitemap", async (t) => {
